@@ -3,36 +3,48 @@ import path from 'path';
 
 const MY_APP_ID_SECRETS = 'MY_SECRET_APP_ID_GOES_HERE';
 
-export default function handler(req, res) {
-  const appIdHeader = req.headers['x-app-id'];
-  
-  if (!appIdHeader || appIdHeader !== MY_APP_ID_SECRETS) {
-    return res.status(200).json(".");
+// Parsed once per cold start by me ;)
+let pincodeIndex = null;
+
+function getPincodeIndex() {
+  if (pincodeIndex) return pincodeIndex;
+
+  const filePath = path.join(process.cwd(), 'index.html');
+  const fileContent = fs.readFileSync(filePath, 'utf8');
+  const matches = fileContent.match(/\{[^}]*"pincode"\s*:\s*"\d{6}"[^}]*\}/g) || [];
+
+  const map = new Map();
+  for (const raw of matches) {
+    try {
+      const obj = JSON.parse(raw.replace(/,$/, ''));
+      if (!obj?.pincode) continue;
+      const list = map.get(obj.pincode) || [];
+      list.push(obj);
+      map.set(obj.pincode, list);
+    } catch {}
   }
 
-  const { pincode } = req.query;
-  
-  if (!pincode) {
-    return res.status(400).json({ error: 'Missing pincode' });
+  pincodeIndex = map;
+  return pincodeIndex;
+}
+
+export default function handler(req, res) {
+  const appIdHeader = req.headers['x-app-id'];
+  if (!appIdHeader || appIdHeader !== MY_APP_ID_SECRETS) {
+    return res.status(200).json('.');
+  }
+
+  const pincode = String(req.query.pincode || '').trim();
+  if (!/^\d{6}$/.test(pincode)) {
+    return res.status(400).json({ error: 'Invalid pincode' });
   }
 
   try {
-    const filePath = path.join(process.cwd(), 'index.html');
-    const fileContent = fs.readFileSync(filePath, 'utf8');
-
-    const regex = new RegExp(`{[^}]*"pincode"\\s*:\\s*"${pincode}"[^}]*}`, 'g');
-    const matches = fileContent.match(regex) || [];
-
-    const result = matches.map(line => {
-      try {
-        return JSON.parse(line.replace(/,$/, ''));
-      } catch (e) {
-        return null;
-      }
-    }).filter(Boolean);
-
+    const result = getPincodeIndex().get(pincode) || [];
+    res.setHeader('Vary', 'x-app-id');
+    res.setHeader('Cache-Control', 'public, s-maxage=31536000, stale-while-revalidate=31536000');
     return res.status(200).json(result);
-  } catch (error) {
-    return res.status(500).json({ error: 'Server error, Vrcl fckd' });
+  } catch {
+    return res.status(500).json({ error: 'Server error' });
   }
 }
